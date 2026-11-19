@@ -10,6 +10,7 @@ export interface MessageMetadata {
 
 export interface MessageType {
     _id: string;
+    clientMessageId?: string;
     chatId: string;
     senderId: string;
     content: string;

@@ -6,6 +6,7 @@ interface SendMessagePayload {
 	senderId: string;
 	content: string;
 	type: string;
+	clientMessageId?: string;
 }
 
 export const useSendMessage = () => {
@@ -42,6 +43,7 @@ export const useSendMessage = () => {
 			// Optimistically update to the new value
 			const optimisticMsg: MessageType = {
 				_id: tempId,
+				clientMessageId: payload.clientMessageId || tempId,
 				chatId: payload.chatId,
 				senderId: payload.senderId,
 				content: payload.content,

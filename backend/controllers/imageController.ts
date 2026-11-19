@@ -1,4 +1,5 @@
 import { Request, Response } from "express";
+import mongoose from "mongoose";
 import Message from "../models/Message";
 import Chat from "../models/Chat";
 import cloudinary from "../utils/cloudinary";
@@ -54,8 +55,12 @@ export const uploadImage = async (req: Request, res: Response): Promise<void> =>
                 return;
             }
 
-            chat.messages.push(String(newMessage._id));
             chat.lastUpdated = new Date();
+            chat.lastMessage = {
+                content: "[image]",
+                senderId: new mongoose.Types.ObjectId(senderId),
+                timestamp: newMessage.timestamp || new Date(),
+            };
             await chat.save();
 
             res.status(200).json(newMessage);

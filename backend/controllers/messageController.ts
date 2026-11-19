@@ -6,8 +6,9 @@ import Chat from "../models/Chat";
 import mongoose from "mongoose";
 export const sendMessage = async (req: Request, res: Response): Promise<void> => {
     try {
-        const { chatId, senderId, content, type, metadata } = req.body;
-        console.log("Sending message:", content, "from:", senderId, "to chat:", chatId);
+        const { chatId, senderId, content, type, metadata, clientMessageId } = req.body;
+        console.log("Sending message:", content, "from:", senderId, "to chat:", chatId, "clientMessageId:", clientMessageId);
+        
         // Validate senderId
         if (!mongoose.Types.ObjectId.isValid(senderId)) {
             res.status(400).json({ message: "Invalid senderId" });
@@ -20,7 +21,16 @@ export const sendMessage = async (req: Request, res: Response): Promise<void> =>
             res.status(404).json({ message: "Chat not found" });
             return;
         }
-        console.log("Chat found:", chat);
+
+        // Idempotency check: if clientMessageId is sent, check for existing message
+        if (clientMessageId) {
+            const existingMessage = await Message.findOne({ chatId, clientMessageId });
+            if (existingMessage) {
+                console.log("Idempotent hit: returning existing message", existingMessage._id);
+                res.status(200).json(existingMessage);
+                return;
+            }
+        }
 
         // Create and save the message
         const newMessage = new Message({
@@ -29,16 +39,34 @@ export const sendMessage = async (req: Request, res: Response): Promise<void> =>
             content,
             type,
             metadata,
+            clientMessageId,
         });
 
         await newMessage.save();
 
-        chat.messages.push(String(newMessage._id));
+        // Update Chat lastUpdated and lastMessage preview without storing unbounded message arrays
         chat.lastUpdated = new Date();
+        chat.lastMessage = {
+            content: type === "text" ? content : `[${type}]`,
+            senderId: new mongoose.Types.ObjectId(senderId),
+            timestamp: newMessage.timestamp || new Date(),
+        };
         await chat.save();
-        res.status(200).json(newMessage);
+        
+        res.status(201).json(newMessage);
 
-    } catch (error) {
+    } catch (error: any) {
+        // Handle concurrent duplicate key race condition (MongoDB error code 11000)
+        if (error.code === 11000 && req.body.clientMessageId) {
+            const existingMessage = await Message.findOne({
+                chatId: req.body.chatId,
+                clientMessageId: req.body.clientMessageId,
+            });
+            if (existingMessage) {
+                res.status(200).json(existingMessage);
+                return;
+            }
+        }
         console.error("Error sending message:", error);
         res.status(500).json({ message: "Failed to send message" });
     }

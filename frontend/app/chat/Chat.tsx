@@ -125,7 +125,7 @@ const Chat = ({chatId, currentUser, onBack, isMobile}: ChatProps) => {
 					(old) => {
 						if (!old) return { pages: [[newMessage]], pageParams: [null] };
 						const exists = old.pages.some((page) =>
-							page.some((m) => m._id === newMessage._id)
+							page.some((m) => m._id === newMessage._id || (m.clientMessageId && newMessage.clientMessageId && m.clientMessageId === newMessage.clientMessageId))
 						);
 						if (exists) return old;
 						const newPages = [...old.pages];
@@ -189,14 +189,16 @@ const Chat = ({chatId, currentUser, onBack, isMobile}: ChatProps) => {
 		const messageText = newMessage.trim();
 		setNewMessage("");
 
+		// Generate a unique client-side idempotency key for this message
+		const tempId = `opt-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+
 		const messagePayload = {
 			chatId,
 			senderId: user.id,
 			content: messageText,
 			type: "text",
+			clientMessageId: tempId,
 		};
-
-		const tempId = `opt-${Date.now()}`;
 
 		try {
 			const savedMessage = await sendMessageMutation.mutateAsync({

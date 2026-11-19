@@ -5,7 +5,11 @@ interface IChat extends Document {
     participants: string[]; // Array of User IDs
     type: string; // E.g., 'private', 'group'
     lastUpdated: Date; // Last activity timestamp
-    messages: string[]; // Array of Message IDs
+    lastMessage?: {
+        content: string;
+        senderId: mongoose.Types.ObjectId | string;
+        timestamp: Date;
+    };
 }
 
 const ChatSchema: Schema = new Schema(
@@ -16,9 +20,11 @@ const ChatSchema: Schema = new Schema(
         ],
         type: { type: String, required: true, enum: ["private", "group"] }, // Enum for controlled values
         lastUpdated: { type: Date, required: true, default: Date.now },
-        messages: [
-            { type: mongoose.Schema.Types.ObjectId, ref: "Message", default: [] },
-        ],
+        lastMessage: {
+            content: { type: String },
+            senderId: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
+            timestamp: { type: Date },
+        },
     },
     { timestamps: true }
 );
