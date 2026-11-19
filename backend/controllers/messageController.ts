@@ -1,28 +1,37 @@
 import { Request, Response } from "express";
+import mongoose from "mongoose";
 import Message from "../models/Message";
 import Chat from "../models/Chat";
+import { getIO } from "../utils/socket";
 
-// Send a new message
-import mongoose from "mongoose";
+// =============================================================================
+// CONTROLLER: sendMessage (HTTP POST /api/messages/send)
+// Handles saving a new message, enforcing idempotency, updating chat metadata,
+// and triggering real-time server-side WebSocket broadcasts.
+// =============================================================================
 export const sendMessage = async (req: Request, res: Response): Promise<void> => {
     try {
         const { chatId, senderId, content, type, metadata, clientMessageId } = req.body;
         console.log("Sending message:", content, "from:", senderId, "to chat:", chatId, "clientMessageId:", clientMessageId);
         
-        // Validate senderId
+        // 1. VALIDATION: Check that senderId is a valid MongoDB ObjectId
         if (!mongoose.Types.ObjectId.isValid(senderId)) {
             res.status(400).json({ message: "Invalid senderId" });
             return;
         }
 
-        // Validate chat existence
+        // 2. EXISTENCE CHECK: Ensure the target chat exists in the database
         const chat = await Chat.findById(chatId);
         if (!chat) {
             res.status(404).json({ message: "Chat not found" });
             return;
         }
 
-        // Idempotency check: if clientMessageId is sent, check for existing message
+        // 3. IDEMPOTENCY CHECK:
+        // If the client sent a clientMessageId (a unique client-generated UUID),
+        // we check if this message was already successfully written to the database.
+        // If found, this is a retry (e.g. user clicked send twice or network re-sent).
+        // We return the existing message with HTTP 200 OK instead of creating a duplicate!
         if (clientMessageId) {
             const existingMessage = await Message.findOne({ chatId, clientMessageId });
             if (existingMessage) {
@@ -32,7 +41,7 @@ export const sendMessage = async (req: Request, res: Response): Promise<void> =>
             }
         }
 
-        // Create and save the message
+        // 4. CREATE & PERSIST: Instantiate and save the new message document
         const newMessage = new Message({
             chatId,
             senderId,
@@ -44,7 +53,11 @@ export const sendMessage = async (req: Request, res: Response): Promise<void> =>
 
         await newMessage.save();
 
-        // Update Chat lastUpdated and lastMessage preview without storing unbounded message arrays
+        // 5. UPDATE CHAT METADATA:
+        // Update lastUpdated and a small preview of lastMessage for the sidebar.
+        // ARCHITECTURE NOTE: We intentionally do NOT push newMessage._id into an array inside Chat.
+        // In MongoDB, unbounded arrays cause documents to continuously grow on disk, leading to
+        // memory fragmentation and eventually crashing into MongoDB's 16MB document size limit.
         chat.lastUpdated = new Date();
         chat.lastMessage = {
             content: type === "text" ? content : `[${type}]`,
@@ -52,11 +65,24 @@ export const sendMessage = async (req: Request, res: Response): Promise<void> =>
             timestamp: newMessage.timestamp || new Date(),
         };
         await chat.save();
+
+        // 6. REAL-TIME BROADCAST:
+        // Instead of relying on the client to re-broadcast via socket, the server
+        // immediately broadcasts the new message to all connected clients in the room.
+        try {
+            const io = getIO();
+            io.to(chatId).emit("messageReceived", newMessage);
+        } catch (ioErr) {
+            console.warn("[Socket] Real-time broadcast skipped:", ioErr);
+        }
         
         res.status(201).json(newMessage);
 
     } catch (error: any) {
-        // Handle concurrent duplicate key race condition (MongoDB error code 11000)
+        // CONCURRENCY RACE CONDITION (MongoDB error code 11000):
+        // If two identical requests hit the server at the exact same millisecond,
+        // our unique compound index on (chatId, clientMessageId) blocks the second one with error 11000.
+        // Instead of returning a 500 error to the client, we fetch and return the already saved message.
         if (error.code === 11000 && req.body.clientMessageId) {
             const existingMessage = await Message.findOne({
                 chatId: req.body.chatId,
@@ -123,6 +149,13 @@ export const saveImageMessage = async (req: Request, res: Response): Promise<voi
             content: fileUrl,
             type: "image",
         });
+
+        try {
+            const io = getIO();
+            io.to(chatId).emit("messageReceived", newMessage);
+        } catch (ioErr) {
+            console.warn("[Socket] Real-time broadcast skipped:", ioErr);
+        }
 
         res.status(201).json(newMessage);
     } catch (error) {

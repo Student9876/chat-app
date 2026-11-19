@@ -105,29 +105,57 @@ const Chat = ({chatId, currentUser, onBack, isMobile}: ChatProps) => {
 		};
 	}, [hasNextPage, isFetchingNextPage, fetchNextPage]);
 
+	// =========================================================================
+	// WEBSOCKET LIFECYCLE & EVENT LISTENERS
+	// =========================================================================
 	useEffect(() => {
+		// Retrieve authentication token to pass during the WebSocket handshake
+		const token = typeof window !== "undefined" ? localStorage.getItem("token") : null;
+		
+		// Initialize the Socket.IO connection with JWT handshake auth
 		const newSocket = io(`${BACKEND_URL}`, {
 			withCredentials: true,
 			transports: ["websocket"],
+			auth: {
+				token: token || "",
+			},
 		});
 
 		setSocket(newSocket);
 
+		// When successfully connected, join the active chat room.
+		// The server checks if our user is a participant and fires the acknowledgement (ACK) callback.
 		newSocket.on("connect", () => {
-			console.log("Connected to server:", newSocket.id);
-			newSocket.emit("joinChat", chatId);
+			console.log("[Socket] Connected to server:", newSocket.id);
+			newSocket.emit("joinChat", chatId, (response: { status: string; message?: string; chatId?: string }) => {
+				if (response?.status === "error") {
+					console.error("[Socket] Failed to join room:", response.message);
+				} else {
+					console.log("[Socket] Successfully joined room:", chatId);
+				}
+			});
 		});
 
+		// Listen for authentication or connection failures (e.g. invalid or expired JWT token)
+		newSocket.on("connect_error", (err) => {
+			console.error("[Socket] Connection error:", err.message);
+		});
+
+		// Listen for real-time messages broadcast by the server
 		newSocket.on("messageReceived", (newMessage: MessageType) => {
 			if (newMessage.chatId === chatId) {
 				queryClient.setQueryData<InfiniteData<MessageType[]>>(
 					["messages", chatId],
 					(old) => {
 						if (!old) return { pages: [[newMessage]], pageParams: [null] };
+						
+						// DEDUPLICATION: Prevent duplicate messages in the UI cache if the message
+						// was already added by our optimistic update or a prior event
 						const exists = old.pages.some((page) =>
 							page.some((m) => m._id === newMessage._id || (m.clientMessageId && newMessage.clientMessageId && m.clientMessageId === newMessage.clientMessageId))
 						);
 						if (exists) return old;
+
 						const newPages = [...old.pages];
 						if (newPages.length > 0) {
 							newPages[0] = [...newPages[0], newMessage];
@@ -143,6 +171,7 @@ const Chat = ({chatId, currentUser, onBack, isMobile}: ChatProps) => {
 			}
 		});
 
+		// Cleanup: Remove listeners and cleanly disconnect socket when leaving the chat
 		return () => {
 			newSocket.off("messageReceived");
 			newSocket.disconnect();
@@ -183,6 +212,14 @@ const Chat = ({chatId, currentUser, onBack, isMobile}: ChatProps) => {
 		initializeUserAndToken();
 	}, []);
 
+	// =========================================================================
+	// SEND MESSAGE WORKFLOW
+	// 1. Clears the input field for immediate responsiveness.
+	// 2. Generates a unique client-side UUID (clientMessageId) for idempotency.
+	// 3. Applies an optimistic UI update so the message appears instantly in chat.
+	// 4. Sends the message to the backend via HTTP POST.
+	// 5. The server persists it to MongoDB and broadcasts it in real-time to other participants.
+	// =========================================================================
 	const sendMessage = async () => {
 		if (!socket || !newMessage.trim() || !user) return;
 
@@ -201,11 +238,10 @@ const Chat = ({chatId, currentUser, onBack, isMobile}: ChatProps) => {
 		};
 
 		try {
-			const savedMessage = await sendMessageMutation.mutateAsync({
+			await sendMessageMutation.mutateAsync({
 				payload: messagePayload,
 				tempId,
 			});
-			socket.emit("sendMessage", savedMessage);
 		} catch (error) {
 			console.error("Error sending message:", error);
 		}

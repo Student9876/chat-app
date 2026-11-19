@@ -2,6 +2,7 @@ import { Request, Response } from "express";
 import mongoose from "mongoose";
 import Message from "../models/Message";
 import Chat from "../models/Chat";
+import { getIO } from "../utils/socket";
 import cloudinary from "../utils/cloudinary";
 import { Readable } from "stream";
 import { CloudinaryResource } from "@cloudinary-util/types";
@@ -62,6 +63,13 @@ export const uploadImage = async (req: Request, res: Response): Promise<void> =>
                 timestamp: newMessage.timestamp || new Date(),
             };
             await chat.save();
+
+            try {
+                const io = getIO();
+                io.to(chatId).emit("messageReceived", newMessage);
+            } catch (ioErr) {
+                console.warn("[Socket] Real-time broadcast skipped:", ioErr);
+            }
 
             res.status(200).json(newMessage);
         } catch (error) {
