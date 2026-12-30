@@ -247,8 +247,16 @@ const Chat = ({chatId, currentUser, onBack, isMobile}: ChatProps) => {
 		}
 	};
 
+	// =========================================================================
+	// IMAGE UPLOAD WORKFLOW
+	// 1. Packages the image file, chatId, and senderId into FormData.
+	// 2. Sends an HTTP POST to /api/images/upload (server uploads to Cloudinary,
+	//    saves the message in MongoDB, and broadcasts "messageReceived" to the room).
+	// 3. Adds the saved image message to the sender's local React Query cache
+	//    (with deduplication in case the socket broadcast arrives first).
+	// =========================================================================
 	const handleImageUpload = async (chatId: string, file: File) => {
-		if (!socket || !user) return;
+		if (!user) return;
 
 		const formData = new FormData();
 		formData.append("image", file);
@@ -264,8 +272,12 @@ const Chat = ({chatId, currentUser, onBack, isMobile}: ChatProps) => {
 				body: formData,
 			});
 
+			if (!response.ok) {
+				throw new Error("Failed to upload image");
+			}
+
 			const data = await response.json();
-			// Add the new image message to the query cache
+			// Add the new image message to the local query cache (skip if socket broadcast already added it)
 			queryClient.setQueryData<InfiniteData<MessageType[]>>(
 				["messages", chatId],
 				(old) => {
@@ -286,7 +298,6 @@ const Chat = ({chatId, currentUser, onBack, isMobile}: ChatProps) => {
 					};
 				}
 			);
-			socket.emit("sendMessage", data);
 		} catch (error) {
 			console.error("Error sending message:", error);
 		} finally {
